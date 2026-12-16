@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head><link rel="icon" href="data:,">
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="dark">
 <title>Voice · P2P</title>
 <!-- Optional production signaling config. Only enable with an HTTPS, authenticated same-origin signaling service.
@@ -1961,6 +1961,32 @@ body dialog.call-confirm.is-moderation .call-confirm-icon{background:#512a34;col
   left:auto!important;right:0!important;width:min(100%,var(--menu-card))!important;
  }
 }
+
+/* The panel and its dock share the visual viewport when the keyboard overlays the layout. */
+#app.keyboard-viewport{
+ position:fixed;left:0;right:0;top:var(--keyboard-top);height:var(--keyboard-height);
+}
+@media(max-width:900px){
+ #app.keyboard-viewport #callDock{bottom:var(--keyboard-bottom)!important}
+}
+@media(pointer:coarse){
+ body #chatPanel #chatInput,body #chatPanel .chat-messages [contenteditable=true],
+ body #chatPanel #gifSearch input,body #chatPanel .settings-docked input[type=text]{font-size:16px!important}
+}
+@media(max-width:520px){
+ body #app:has(#chatPanel:not(.is-closed)) #chatPanel{
+  left:0!important;right:0!important;width:100%!important;
+  border-inline:0!important;border-radius:0;box-shadow:none;
+ }
+ body #app:has(#chatPanel:not(.is-closed)) #callDock{border-inline:0!important}
+ body #app #modalBackdrop.settings-docked #modal{border-inline:0!important}
+}
+@media(min-width:521px){
+ body #app #chatPanel{border-radius:8px 0 0 8px}
+ body #app #chatPanel #modalBackdrop.settings-docked #modal{border-bottom-left-radius:8px}
+ body #app #chatPanel .chat-header{border-top-left-radius:8px}
+ body #app #chatPanel .chat-composer{border-bottom-left-radius:8px}
+}
 /* Shared native emoji rendering. Artwork comes from each device's emoji font. */
 :root{--emoji-font:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",emoji,sans-serif}
 .native-emoji,.emoji-choice{font-family:var(--emoji-font)}
@@ -2203,7 +2229,7 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 </div>
    <div id="gifMenu" class="chat-popup gif-menu" hidden><form id="gifSearch"><input type="search" placeholder="Search GIFs" aria-label="Search GIPHY"></form><div id="gifResults" aria-live="polite"></div><small>Powered by GIPHY</small></div>
    <div id="replyPreview" class="reply-preview" hidden><div class="reply-preview-copy"><small>Replying to <strong id="replyAuthor"></strong></small><span id="replyExcerpt"></span></div><button type="button" id="cancelReply" aria-label="Cancel reply" title="Cancel reply">×</button></div>
-   <div class="compose-shell"><button class="composer-plus" id="composerPlusBtn" title="Attachments and GIFs"><svg class="icon"><use href="#i-plus"/></svg></button><div id="chatInput" role="textbox" contenteditable="true" aria-label="Message" aria-multiline="true" data-placeholder="Message…"></div><button class="icon-btn" id="emojiBtn" aria-controls="emojiMenu" aria-expanded="false" aria-haspopup="dialog" title="Emoji" aria-label="Emoji"><svg class="icon"><use href="#i-smile"/></svg></button><button class="send-button" id="sendBtn" title="Send message" aria-label="Send message"><svg class="icon"><use href="#i-send"/></svg></button></div>
+   <div class="compose-shell"><button class="composer-plus" id="composerPlusBtn" title="Attachments and GIFs"><svg class="icon"><use href="#i-plus"/></svg></button><div id="chatInput" role="textbox" contenteditable="true" inputmode="text" enterkeyhint="send" aria-label="Message" aria-multiline="true" data-placeholder="Message…"></div><button class="icon-btn" id="emojiBtn" aria-controls="emojiMenu" aria-expanded="false" aria-haspopup="dialog" title="Emoji" aria-label="Emoji"><svg class="icon"><use href="#i-smile"/></svg></button><button class="send-button" id="sendBtn" title="Send message" aria-label="Send message"><svg class="icon"><use href="#i-send"/></svg></button></div>
   </div>
  </aside>
 </div>
@@ -5662,6 +5688,41 @@ function setupContextMenus(){
   });
  });
 }
+// Chromium can resize the layout via the viewport meta tag. Other engines may
+// resize or pan only the visual viewport; fit the call to the visible area there.
+function setupChatViewport(){
+ const app=$('#app'),panel=$('#chatPanel'),editor=$('#chatInput'),viewport=window.visualViewport;
+ editor.addEventListener('click',e=>{
+  if(e.isTrusted&&document.activeElement!==editor)editor.focus({preventScroll:true});
+ });
+ if(!viewport)return;
+ let frame=0;
+ function apply(){
+  frame=0;
+  const layoutHeight=document.documentElement.clientHeight,top=Math.max(0,viewport.offsetTop);
+  const bottom=Math.max(0,layoutHeight-top-viewport.height);
+  const active=document.activeElement;
+  const editing=panel.contains(active)&&active.matches('input:not([type=range]),textarea,[contenteditable=true]');
+  const shifted=!app.hidden&&!panel.classList.contains('is-closed')
+   &&Math.abs(viewport.scale-1)<.02&&(editing||app.classList.contains('keyboard-viewport'))
+   &&layoutHeight-viewport.height>60;
+  if(shifted){
+   app.style.setProperty('--keyboard-height',viewport.height+'px');
+   app.style.setProperty('--keyboard-top',top+'px');
+   app.style.setProperty('--keyboard-bottom',bottom+'px');
+  }
+  app.classList.toggle('keyboard-viewport',shifted);
+ }
+ function schedule(){if(!frame)frame=requestAnimationFrame(apply)}
+ viewport.addEventListener('resize',schedule,{passive:true});
+ viewport.addEventListener('scroll',schedule,{passive:true});
+ window.addEventListener('resize',schedule,{passive:true});
+ panel.addEventListener('focusin',schedule);
+ panel.addEventListener('focusout',schedule);
+ new MutationObserver(schedule).observe(panel,{attributes:true,attributeFilter:['class']});
+ new MutationObserver(schedule).observe(app,{attributes:true,attributeFilter:['hidden']});
+}
+
 function setup(){
  setupContextMenus();
  setupStreamZoom();
@@ -5679,12 +5740,21 @@ function setup(){
  document.addEventListener('input',e=>{if(e.target.matches('[data-member-volume]')){state.userVolumes[e.target.dataset.memberVolume]=Number(e.target.value);syncNetwork()}});
  document.addEventListener('change',e=>{if(!e.target.matches('[data-member-volume]'))return;const value=Math.round(Number(e.target.value)/5)*5;e.target.value=value;state.userVolumes[e.target.dataset.memberVolume]=value;syncNetwork();persist()});
  document.addEventListener('keydown',e=>{if(!e.target.matches('[data-member-volume]'))return;const dir={ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1}[e.key];if(!dir)return;e.preventDefault();e.target.value=Math.max(0,Math.min(200,Math.round(Number(e.target.value)/5)*5+dir*5));e.target.dispatchEvent(new Event('input',{bubbles:true}));e.target.dispatchEvent(new Event('change',{bubbles:true}))});
-const log=$('#chatMessages');log.addEventListener('scroll',queueChat,{passive:true});new ResizeObserver(queueChat).observe(log);
+ const log=$('#chatMessages');
+ let previousChatHeight=0;
+ log.addEventListener('scroll',queueChat,{passive:true});
+ new ResizeObserver(()=>{
+  const height=log.clientHeight;
+  if(height&&previousChatHeight&&height!==previousChatHeight&&log.scrollHeight-previousChatHeight-log.scrollTop<8)stickToEnd=true;
+  previousChatHeight=height;
+  queueChat();
+ }).observe(log);
  window.addEventListener('resize',()=>{syncExpandedSpace()});
  // Settings is a persistent side panel; outside clicks keep it open.
  window.addEventListener("pagehide",stopAudio);navigator.mediaDevices?.addEventListener("devicechange",listDevices);
  document.addEventListener('input',e=>{if(e.target.id==='editName'&&e.target.value.trim()){state.name=e.target.value.trim();persist();renderCall();renderChat()}});
  setupComposer();
+ setupChatViewport();
  EmojiPicker.setup();
  let gifRequest;const gifCache=new Map();let pendingTerm=null;
  async function loadGifs(){
