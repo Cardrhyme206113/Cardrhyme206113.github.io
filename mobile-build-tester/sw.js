@@ -23,16 +23,24 @@
    const path=name.slice(4);
    demand(path.length&&path.length<=512&&!path.includes('\\')&&!path.split('/').some(s=>!s||s==='.'||s==='..')&&!/[\x00-\x1f?#]/.test(path),'Invalid ZIP path');
    demand(!items.has(path)&&!(flags&1)&&[0,8].includes(method)&&size<=MAX_FILE&&(total+=size)<=MAX_TOTAL&&local+30<offset,'Unsupported or oversized ZIP entry');
-   const h=await read(file,local,30),v=view(h),nl=v.getUint16(26,true),extra=v.getUint16(28,true),start=local+30+nl+extra;
-   demand(v.getUint32(0,true)===0x04034b50&&v.getUint16(8,true)===method&&start+packed<=offset,'Invalid local ZIP header');
-   demand(dec.decode(await read(file,local+30,nl))===name,'ZIP entry name mismatch');
-   items.set(path,{start,packed,size,method});
+   // Avoid random reads against Android's file picker. Record offsets from the
+   // central directory; resolve the local header only when the file is requested.
+   items.set(path,{local,limit:offset,packed,size,method,name});
   }
   demand(p===length,'Invalid ZIP directory length');
   for(const name of ['lce_web_demo.html','lce_web_demo.js','lce_web_demo.wasm','lce_web_demo.data'])demand(items.has(name),'Select the complete build ZIP (missing '+name+')');
   return {files:[...items],total};
  }
- function stream(file,e){const s=file.slice(e.start,e.start+e.packed).stream();return e.method===8?s.pipeThrough(new DecompressionStream('deflate-raw')):s}
+ async function stream(file,e){
+  let start=e.start; // compatible with builds imported using the first launcher
+  if(start===undefined){
+   const h=await read(file,e.local,30),v=view(h),nl=v.getUint16(26,true),extra=v.getUint16(28,true);
+   start=e.local+30+nl+extra;
+   demand(v.getUint32(0,true)===0x04034b50&&v.getUint16(8,true)===e.method&&start+e.packed<=e.limit,'Invalid local ZIP header');
+   demand(dec.decode(await read(file,e.local+30,nl))===e.name,'ZIP entry name mismatch');
+  }
+  const s=file.slice(start,start+e.packed).stream();return e.method===8?s.pipeThrough(new DecompressionStream('deflate-raw')):s;
+ }
  function db(){return new Promise((ok,no)=>{const r=indexedDB.open('mobile-build-launcher-v1',1);r.onupgradeneeded=()=>r.result.createObjectStore('build');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}
  async function get(){const d=await db();try{return await new Promise((ok,no)=>{const r=d.transaction('build').objectStore('build').get('current');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})}finally{d.close()}}
  async function set(value){const d=await db();try{await new Promise((ok,no)=>{const t=d.transaction('build','readwrite');if(value)t.objectStore('build').put(value,'current');else t.objectStore('build').delete('current');t.oncomplete=ok;t.onerror=t.onabort=()=>no(t.error||Error('Storage failed'))})}finally{d.close()}}
@@ -51,7 +59,7 @@ async function serve(request,path){
  const h=headers();h.set('Content-Type',types[path.split('.').pop()]||'application/octet-stream');
  // Navigation must come from an isolated document; the original renderer and files remain local.
  if(path.endsWith('.html')){
-  const text=await new Response(LocalBuild.stream(b.file,e)).text();
+  const text=await new Response(await LocalBuild.stream(b.file,e)).text();
   const mobile=text.includes('name="viewport"')?text:text.replace(/<head>/i,'<head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">');
   h.set('Content-Security-Policy',"default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob: data:; font-src 'self' blob: data:");
   return new Response(request.method==='HEAD'?null:mobile,{headers:h});
@@ -62,12 +70,12 @@ async function serve(request,path){
   if(!m)return new Response(null,{status:416,headers:h});
   const first=Number(m[1]),last=Math.min(e.size-1,m[2]?Number(m[2]):e.size-1);
   if(first>last)return new Response(null,{status:416,headers:h});
-  const data=await new Response(LocalBuild.stream(b.file,e)).blob();
+  const data=await new Response(await LocalBuild.stream(b.file,e)).blob();
   h.set('Accept-Ranges','bytes');h.set('Content-Range','bytes '+first+'-'+last+'/'+e.size);h.set('Content-Length',String(last-first+1));
   return new Response(data.slice(first,last+1),{status:206,headers:h});
  }
  h.set('Content-Length',String(e.size));
- return new Response(request.method==='HEAD'?null:LocalBuild.stream(b.file,e),{headers:h});
+ return new Response(request.method==='HEAD'?null:await LocalBuild.stream(b.file,e),{headers:h});
 }
 self.addEventListener('fetch',ev=>{
  const url=new URL(ev.request.url);
