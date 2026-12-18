@@ -3,9 +3,9 @@
 <style>
 *{box-sizing:border-box}body{margin:0;background:#11141a;color:#f1f3f5;font:16px/1.5 system-ui,sans-serif;min-height:100dvh;display:grid;place-items:center;padding:24px}main{width:min(100%,480px)}h1{font-size:clamp(28px,6vw,36px);line-height:1.15;letter-spacing:-.03em;margin:0 0 12px}p{margin:0 0 24px;color:#b1bac8}.panel{background:#1b2029;border:1px solid #343d4a;border-radius:20px;padding:24px}label,button{font:inherit;font-weight:650;display:block;width:100%;text-align:center;border-radius:12px;padding:15px;cursor:pointer}label,button.primary{color:#10221d;background:#98dfbb;border:0}button.secondary{color:#e5e9f1;border:1px solid #3c4655;background:#222933;margin-top:12px}button:disabled{opacity:.45;cursor:default}#file{position:absolute;width:1px;height:1px;opacity:0}#status{font-size:14px;color:#bac4d2;overflow-wrap:anywhere;min-height:42px;margin:17px 0 0}#status.error{color:#ffb1a7}.note{font-size:14px;color:#a6aebc;margin:18px 0 0}#launch{margin-top:12px}a{color:#98dfbb}label:focus-within,button:focus-visible{outline:2px solid #fff;outline-offset:3px}
 </style></head><body><main>
-<h1>Mobile Build Tester</h1><p style="font-size:13px;margin:0 0 12px;color:#a6aebc">Fast ZIP import · v2</p><p>Open your downloaded web build on this device. No upload required.</p>
+<h1>Mobile Build Tester</h1><p style="font-size:13px;margin:0 0 12px;color:#a6aebc">Fast ZIP import · v3</p><p>Open your downloaded web build on this device. No upload required.</p>
 <div class="panel"><label for="file">Select build ZIP</label><input id="file" type="file" accept=".zip,application/zip"><button id="launch" class="primary" disabled>Launch build</button><button id="clear" class="secondary" disabled>Remove local build</button><p id="status" role="status" aria-live="polite">Checking browser compatibility…</p></div>
-<p class="note">Use Chrome or another current Android browser, preferably in landscape. Only select a trusted build. Keyboard/mouse or a compatible controller may be needed. Your files stay on this device.</p>
+<p class="note">Use Chrome or another current Android browser, preferably in landscape. Only select a trusted build. On touch devices, use the controller icon in the top-right of the game to turn on touch controls. External controllers still work. Your files stay on this device.</p>
 </main><script>
 /* Local ZIP directory reader. Only a selected build is made available; no network upload. */
 (function(g){
@@ -67,14 +67,14 @@ async function boot(){
   if(!('serviceWorker'in navigator)||!isSecureContext)throw Error('Open this Site in an external HTTPS browser. Service workers are required.');
   if(!('DecompressionStream'in window))throw Error('This browser needs an update to open ZIP files.');
   new DecompressionStream('deflate-raw');
-  const registration=await navigator.serviceWorker.register('./sw.js?v=2',{scope:'./'});
+  const registration=await navigator.serviceWorker.register('./sw.js?v=3',{scope:'./'});
   await navigator.serviceWorker.ready;
-  if(!navigator.serviceWorker.controller?.scriptURL.endsWith('?v=2')){
-   await new Promise((ok,no)=>{const timer=setTimeout(()=>no(Error('Local launcher could not activate. Refresh in Chrome.')),10000);navigator.serviceWorker.addEventListener('controllerchange',()=>{clearTimeout(timer);ok()},{once:true});if(navigator.serviceWorker.controller?.scriptURL.endsWith('?v=2')){clearTimeout(timer);ok()}});
+  if(!navigator.serviceWorker.controller?.scriptURL.endsWith('?v=3')){
+   await new Promise((ok,no)=>{const timer=setTimeout(()=>no(Error('Local launcher could not activate. Refresh in Chrome.')),10000);navigator.serviceWorker.addEventListener('controllerchange',()=>{clearTimeout(timer);ok()},{once:true});if(navigator.serviceWorker.controller?.scriptURL.endsWith('?v=3')){clearTimeout(timer);ok()}});
   }
   ready=true;
   const b=await LocalBuild.get();stored=!!b;
-  say(b?'Ready · '+b.name+' · '+b.files.length+' runtime files':'Select LCE-Stage2-Dynamic-Resolution.zip from Downloads.');
+  say(b?'Ready · '+b.name+' · '+b.files.length+' runtime files':'Select the latest build ZIP from Downloads.');
  }catch(e){say(e.message,true)}
  sync();
 }

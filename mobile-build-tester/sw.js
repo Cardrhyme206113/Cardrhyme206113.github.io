@@ -62,7 +62,8 @@ async function serve(request,path){
   const text=await new Response(await LocalBuild.stream(b.file,e)).text();
   const mobile=text.includes('name="viewport"')?text:text.replace(/<head>/i,'<head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">');
   h.set('Content-Security-Policy',"default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:; connect-src 'self' blob: data:; img-src 'self' blob: data:; media-src 'self' blob: data:; font-src 'self' blob: data:");
-  return new Response(request.method==='HEAD'?null:mobile,{headers:h});
+  const runtime=path==='lce_web_demo.html'?mobile.replace(/<head(?:\s[^>]*)?>/i,tag=>tag+'<script src="../touch-controller.js?v=1"></script>'):mobile;
+  return new Response(request.method==='HEAD'?null:runtime,{headers:h});
  }
  const range=request.headers.get('Range');
  if(range){
