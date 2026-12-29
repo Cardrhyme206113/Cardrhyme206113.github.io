@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Horizon</title>
+<style>html,body{height:100%;margin:0;background:#000;color:#ddd;font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;text-align:center}p{padding:24px;max-width:36em}</style>
+<p id="status">Starting Horizon…</p>
+<script>
+(async()=>{
+ const status=document.getElementById("status");
+ if(!isSecureContext||!navigator.serviceWorker)throw Error("This browser cannot use the required service worker.");
+ const target=new URL("./horizon.html",location.href);target.search=location.search;
+ const worker=new URL("./horizon-coi.js",location.href);
+ const reg=await navigator.serviceWorker.register(worker,{scope:target.pathname,updateViaCache:"none"});
+ // The launcher is intentionally outside the game's exact-path scope.
+ // Wait for that registration itself before navigating; .ready refers to this page.
+ const deadline=Date.now()+30000;
+ while(!reg.active||reg.active.state!=="activated"){
+   if(Date.now()>deadline)throw Error("Service worker activation timed out. Reload to try again.");
+   await new Promise(resolve=>setTimeout(resolve,100));
+ }
+ location.replace(target.href);
+})().catch(err=>{document.getElementById("status").textContent="Horizon could not start: "+err.message;console.error(err)});
+</script></html>
