@@ -1,0 +1,52 @@
+name: Prepare verified Horizon HTML update
+on:
+  push:
+    branches: [horizon-icon-publish-prep]
+    paths: ['horizon-publish/**', '.github/workflows/horizon-icon-publish.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout only the verified engine delta and packer
+        uses: actions/checkout@v4
+        with:
+          path: staging
+          persist-credentials: false
+          sparse-checkout: horizon-publish
+          sparse-checkout-cone-mode: true
+      - name: Checkout exact existing Pages revision
+        uses: actions/checkout@v4
+        with:
+          ref: 59b81889128af44d947dde88f7aa417bdc2d675a
+          path: site
+          sparse-checkout: horizon.html
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Repack exact verified bytes
+        run: |
+          set -euxo pipefail
+          test "$(node -p process.versions.brotli)" = "1.2.1"
+          command -v zstd
+          cd staging/horizon-publish
+          python3 publish-from-patch.py ../../site/horizon.html icon-engine.patch.zst "$RUNNER_TEMP/horizon.html"
+          echo "3e8ee71302adf260b36e32b14fcfa785cc3c8a88f02452b3277e4917ddee38c9  $RUNNER_TEMP/horizon.html" | sha256sum -c -
+          test "$(stat -c '%s' "$RUNNER_TEMP/horizon.html")" = 24917140
+      - name: Prepare candidate commit without publishing live
+        working-directory: site
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "59b81889128af44d947dde88f7aa417bdc2d675a"
+          cp "$RUNNER_TEMP/horizon.html" horizon.html
+          git add -- horizon.html
+          test "$(git diff --cached --name-only)" = "horizon.html"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Update Horizon native icons and direct-open isolation"
+          git push origin HEAD:refs/heads/horizon-icon-publish-candidate
+          git rev-parse HEAD
