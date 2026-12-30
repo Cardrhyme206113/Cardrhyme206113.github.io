@@ -2,7 +2,13 @@
 (() => {
   if (window.__horizonDiagnostic) return;
   window.__horizonDiagnostic = true;
-  const lines = [], started=performance.now(); let panel, logView, open=false, submitted=false, failed=false;
+  const lines = [], started=performance.now(); let panel, logView, open=false, gameSubmitAttempted=false, failed=false;
+  // Keep preflight calls out of the game telemetry and watchdog.
+  const probeNative = {
+    requestAdapter: window.GPU?.prototype?.requestAdapter,
+    requestDevice: window.GPUAdapter?.prototype?.requestDevice,
+    submit: window.GPUQueue?.prototype?.submit
+  };
   function stringify(x) { try { return typeof x === "string" ? x : x instanceof Error ? x.message : JSON.stringify(x); } catch { return String(x); } }
   function record(label, ...values) {
     const line = ((performance.now()-started)/1000).toFixed(2)+"s "+label+" "+values.map(stringify).join(" ");
@@ -39,7 +45,7 @@
   wrap(window.GPUAdapter,"requestDevice",function(orig,args){
     record("requestDevice features",Array.from(args[0]?.requiredFeatures||[]));record("requestDevice limits",args[0]?.requiredLimits||{});
     return orig.apply(this,args).then(device=>{
-      record("Device ready",limits(device.limits));device.addEventListener("uncapturederror",e=>fatal("Uncaptured GPU error",e.error?.message||e.message));
+      record("Game device ready",limits(device.limits));device.addEventListener("uncapturederror",e=>fatal("Uncaptured GPU error",e.error?.message||e.message));
       device.lost.then(info=>{if(info.reason!=="destroyed")fatal("Device lost",info.reason,info.message);});
       return device;
     },e=>{fatal("Device request rejected",e);throw e;});
@@ -56,7 +62,7 @@
   for(const method of ["createComputePipeline","createRenderPipeline","createComputePipelineAsync","createRenderPipelineAsync"]){
     wrap(window.GPUDevice,method,function(orig,args){try{let r=orig.apply(this,args);if(r&&typeof r.then==="function")r.catch(e=>fatal(method,args[0]?.label,e));return r;}catch(e){fatal(method,args[0]?.label,e);throw e;}});
   }
-  wrap(window.GPUQueue,"submit",function(orig,args){try{const r=orig.apply(this,args);if(!submitted){submitted=true;record("First GPU queue submission");}return r;}catch(e){fatal("GPU submit failed",e);throw e;}});
+  wrap(window.GPUQueue,"submit",function(orig,args){if(!gameSubmitAttempted){gameSubmitAttempted=true;record("First game GPU queue submit attempted");}try{return orig.apply(this,args);}catch(e){fatal("GPU submit failed",e);throw e;}});
   for(const method of ["error","warn","log","info"]) {
     const original=console[method];console[method]=function(...values){
       if(method==="error"||method==="warn"||values.some(v=>typeof v==="string"&&/Horizon|wgpu|WebGPU|panic|shader|surface|startup/i.test(v)))record("console "+method,...values);
@@ -125,9 +131,12 @@ function installStagingCompatibility(){
     if(failure)throw failure;
   });
 }
-async function probeStagingBug(requestAdapter){
-  const adapter=await requestAdapter.call(navigator.gpu);if(!adapter)return "unavailable";
-  const d=await adapter.requestDevice();
+async function probeStagingBug(native,isActive){
+  if(typeof native.requestAdapter!=="function"||typeof native.requestDevice!=="function"||typeof native.submit!=="function")return "unavailable";
+  const adapter=await native.requestAdapter.call(navigator.gpu);
+  if(!isActive())return "cancelled";
+  if(!adapter)return "unavailable";
+  const d=await native.requestDevice.call(adapter);
   const run=async mapped=>{
     d.pushErrorScope("validation");
     const src=d.createBuffer({size:128,usage:GPUBufferUsage.MAP_WRITE|GPUBufferUsage.COPY_SRC,mappedAtCreation:true});
@@ -135,12 +144,16 @@ async function probeStagingBug(requestAdapter){
     new Uint8Array(src.getMappedRange()).fill(7);
     const enc=d.createCommandEncoder();if(!mapped)src.unmap();
     enc.copyBufferToBuffer(src,0,x,0,64);enc.copyBufferToBuffer(src,64,y,0,64);
-    if(mapped)src.unmap();d.queue.submit([enc.finish()]);
+    if(mapped)src.unmap();native.submit.call(d.queue,[enc.finish()]);
     const err=await d.popErrorScope();src.destroy();x.destroy();y.destroy();return err?.message||"";
   };
   try{
-    const control=await run(false),repeated=await run(true);
+    if(!isActive())return "cancelled";
+    const control=await run(false);
+    if(!isActive())return "cancelled";
     if(control)return "control failed: "+control;
+    const repeated=await run(true);
+    if(!isActive())return "cancelled";
     return repeated?"reproduced: "+repeated:"not reproduced";
   }finally{d.destroy();}
 }
@@ -148,13 +161,34 @@ async function probeStagingBug(requestAdapter){
 
   if(new URLSearchParams(location.search).get("compat")==="1" && window.GPU && navigator.gpu){
     const request=GPU.prototype.requestAdapter;
-    // Preflight is a separate device. Gate the game's adapter request until the
-    // probe has finished and selected whether the workaround is necessary.
-    const ready=probeStagingBug(request).then(result=>{
-      record("WebKit staging probe",result);
-      if(result.startsWith("reproduced:")){installStagingCompatibility();record("WebKit mapped staging workaround enabled");}
-    }).catch(e=>record("WebKit staging probe inconclusive",e));
-    try{Object.defineProperty(GPU.prototype,"requestAdapter",{value:function(...args){return ready.then(()=>request.apply(this,args))},configurable:true,writable:true});}catch(e){record("Cannot gate adapter request",e);}
+    let release;
+    const ready=new Promise(resolve=>{release=resolve});
+    let active=true, gated=false;
+    try{
+      Object.defineProperty(GPU.prototype,"requestAdapter",{value:function(...args){return ready.then(()=>request.apply(this,args))},configurable:true,writable:true});
+      gated=true;
+    }catch(e){record("Cannot gate adapter request",e);active=false;release();}
+    if(gated){
+      record("WebKit staging probe started");
+      const timer=setTimeout(()=>{
+        active=false;
+        record("WebKit staging probe timed out; continuing without workaround");
+        release();
+      },12000);
+      const finish=(result,error)=>{
+        if(!active)return; // Never install hooks after a timeout unblocks the game.
+        active=false;clearTimeout(timer);
+        try{
+          if(error)record("WebKit staging probe inconclusive",error);
+          else{
+            record("WebKit staging probe",result);
+            if(result.startsWith("reproduced:")){installStagingCompatibility();record("WebKit mapped staging workaround enabled");}
+          }
+        }catch(e){record("Cannot install WebKit staging workaround",e);}
+        finally{release();}
+      };
+      probeStagingBug(probeNative,()=>active).then(r=>finish(r,null),e=>finish(null,e));
+    }
   }
-  setTimeout(()=>{if(!submitted){record("No GPU submission after 45 seconds");show();}},45000);
+  setTimeout(()=>{if(!gameSubmitAttempted){record("No game GPU submission attempted after 45 seconds");show();}},45000);
 })();
