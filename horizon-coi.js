@@ -3,7 +3,7 @@ self.addEventListener("install", e => e.waitUntil(self.skipWaiting()));
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 function injectDiagnostics(body) {
   const encoder=new TextEncoder(), marker=encoder.encode('<script type="module">');
-  const inject=encoder.encode('<script src="./horizon-debug.js?v=2"></script>\n');
+  const inject=encoder.encode('<script src="./horizon-debug.js?v=3"></script>\n');
   let tail=new Uint8Array(),done=false;
   return body.pipeThrough(new TransformStream({
     transform(chunk,controller){
