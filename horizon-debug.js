@@ -67,5 +67,94 @@
   window.addEventListener("unhandledrejection",e=>{if(!String(e.reason).includes("Using exceptions for control flow"))fatal("Unhandled rejection",e.reason);});
   if(document.body)installUI();else window.addEventListener("DOMContentLoaded",installUI,{once:true});
   const status=document.getElementById("status");if(status){let prev="";new MutationObserver(()=>{const s=status.textContent.trim();if(s!==prev){prev=s;if(s)record("Startup",s);else record("Startup status cleared");}}).observe(status,{childList:true,characterData:true,subtree:true});}
+// WebKit's known repeated-copy-from-mapped-staging-buffer issue (wgpu #10460).
+// Enable only after a native feature probe reproduces that specific failure.
+// Repeated copies use a one-copy staging clone, filled before the original
+// buffer is unmapped. Command order and all original byte offsets are kept.
+function installStagingCompatibility(){
+  const ranges=new WeakMap(), mirrors=new WeakMap(), owningDevice=new WeakMap(), seen=new WeakMap();
+  const bufferProto=GPUBuffer.prototype, deviceProto=GPUDevice.prototype, commandProto=GPUCommandEncoder.prototype;
+  const nativeGet=bufferProto.getMappedRange,nativeUnmap=bufferProto.unmap,nativeCreate=deviceProto.createBuffer,nativeEncoder=deviceProto.createCommandEncoder,nativeCopy=commandProto.copyBufferToBuffer;
+  const define=(p,n,fn)=>Object.defineProperty(p,n,{value:fn,configurable:true,writable:true});
+  define(deviceProto,"createCommandEncoder",function(...a){const enc=nativeEncoder.apply(this,a);owningDevice.set(enc,this);return enc;});
+  define(bufferProto,"getMappedRange",function(offset=0,size){
+    const v=size===undefined?nativeGet.call(this,offset):nativeGet.call(this,offset,size);
+    let list=ranges.get(this);if(!list)ranges.set(this,list=[]);list.push({offset,bytes:v});return v;
+  });
+  define(commandProto,"copyBufferToBuffer",function(src,srcOffset,dst,dstOffset,size){
+    let used=seen.get(this);if(!used)seen.set(this,used=new WeakSet());
+    const mapped=src.mapState==="mapped";
+    if(!mapped||!used.has(src)){if(mapped)used.add(src);return nativeCopy.apply(this,arguments);}
+    const device=owningDevice.get(this);const n=size===undefined?src.size-srcOffset:size;
+    if(!device||!Number.isSafeInteger(n)||n<=0)return nativeCopy.apply(this,arguments);
+    const clone=nativeCreate.call(device,{label:"Horizon WebKit staging copy",size:n,usage:GPUBufferUsage.COPY_SRC,mappedAtCreation:true});
+    const view=nativeGet.call(clone,0,n);
+    let list=mirrors.get(src);if(!list)mirrors.set(src,list=[]);
+    list.push({clone,srcOffset,size:n,view});
+    return nativeCopy.call(this,clone,0,dst,dstOffset,n);
+  });
+  define(bufferProto,"unmap",function(...a){
+    const list=mirrors.get(this)||[],mapped=ranges.get(this)||[];
+    let failure=null;
+    try{
+      for(const m of list){
+        const target=new Uint8Array(m.view),begin=m.srcOffset,end=begin+m.size,covered=[];
+        for(const r of mapped){
+          const lo=Math.max(begin,r.offset),hi=Math.min(end,r.offset+r.bytes.byteLength);if(hi<=lo)continue;
+          target.set(new Uint8Array(r.bytes,lo-r.offset,hi-lo),lo-begin);covered.push([lo,hi]);
+        }
+        covered.sort((x,y)=>x[0]-y[0]);let cursor=begin;
+        // Any untouched range is still readable from the original map, not
+        // assumed zero. Never submit a silently corrupted clone.
+        const gap=(lo,hi)=>{
+          if(hi<=lo)return;
+          if(lo%8!==0||(hi-lo)%4!==0)throw Error("Unaligned unmapped staging gap");
+          const data=nativeGet.call(this,lo,hi-lo);
+          target.set(new Uint8Array(data),lo-begin);
+        };
+        for(const [lo,hi] of covered){if(lo>cursor)gap(cursor,lo);cursor=Math.max(cursor,hi);}
+        if(cursor<end)gap(cursor,end);
+        nativeUnmap.call(m.clone);
+      }
+    }catch(e){failure=e;}
+    finally{
+      for(const m of list)if(m.clone.mapState==="mapped")try{nativeUnmap.call(m.clone)}catch{}
+      ranges.delete(this);mirrors.delete(this);
+      nativeUnmap.apply(this,a);
+    }
+    if(failure)throw failure;
+  });
+}
+async function probeStagingBug(requestAdapter){
+  const adapter=await requestAdapter.call(navigator.gpu);if(!adapter)return "unavailable";
+  const d=await adapter.requestDevice();
+  const run=async mapped=>{
+    d.pushErrorScope("validation");
+    const src=d.createBuffer({size:128,usage:GPUBufferUsage.MAP_WRITE|GPUBufferUsage.COPY_SRC,mappedAtCreation:true});
+    const x=d.createBuffer({size:128,usage:GPUBufferUsage.COPY_DST}),y=d.createBuffer({size:128,usage:GPUBufferUsage.COPY_DST});
+    new Uint8Array(src.getMappedRange()).fill(7);
+    const enc=d.createCommandEncoder();if(!mapped)src.unmap();
+    enc.copyBufferToBuffer(src,0,x,0,64);enc.copyBufferToBuffer(src,64,y,0,64);
+    if(mapped)src.unmap();d.queue.submit([enc.finish()]);
+    const err=await d.popErrorScope();src.destroy();x.destroy();y.destroy();return err?.message||"";
+  };
+  try{
+    const control=await run(false),repeated=await run(true);
+    if(control)return "control failed: "+control;
+    return repeated?"reproduced: "+repeated:"not reproduced";
+  }finally{d.destroy();}
+}
+
+
+  if(new URLSearchParams(location.search).get("compat")==="1" && window.GPU && navigator.gpu){
+    const request=GPU.prototype.requestAdapter;
+    // Preflight is a separate device. Gate the game's adapter request until the
+    // probe has finished and selected whether the workaround is necessary.
+    const ready=probeStagingBug(request).then(result=>{
+      record("WebKit staging probe",result);
+      if(result.startsWith("reproduced:")){installStagingCompatibility();record("WebKit mapped staging workaround enabled");}
+    }).catch(e=>record("WebKit staging probe inconclusive",e));
+    try{Object.defineProperty(GPU.prototype,"requestAdapter",{value:function(...args){return ready.then(()=>request.apply(this,args))},configurable:true,writable:true});}catch(e){record("Cannot gate adapter request",e);}
+  }
   setTimeout(()=>{if(!submitted){record("No GPU submission after 45 seconds");show();}},45000);
 })();
