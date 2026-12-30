@@ -91599,13 +91599,13 @@ export function serverAddress(location) {
 }
 export { initialGraphics } from "@@defaults@@";
 </script>
-<script type="application/x-horizon-data" data-asset="defaults">// One-time graphics migration, then respect the player's own settings.
+<script type="application/x-horizon-data" data-asset="defaults">// One-time performance defaults; future user-selected values are preserved.
 export const PACK = 'daybreak-0.4.1.hshader';
 export const SHADER_ID = 'horizon:daybreak';
-export const MIGRATION_FILE = '/horizon-daybreak-defaults-v1';
+export const MIGRATION_FILE = '/horizon-performance-defaults-v2';
 export const MIGRATION_VALUE = 'applied\n';
 
-function update(text, values, force) {
+function update(text, values, force = false) {
     const lines = String(text || '').split(/\r?\n/);
     while (lines.length && lines.at(-1) === '') lines.pop();
     for (const [k,v] of Object.entries(values)) {
@@ -91619,6 +91619,9 @@ function update(text, values, force) {
     }
     return lines.join('\n') + '\n';
 }
+function read(text, key) {
+    return String(text || '').split(/\r?\n/).find(l=>l.startsWith(key+':'))?.slice(key.length+1);
+}
 export function mobileDevice() {
     const n=globalThis.navigator;
     if(!n || !(n.maxTouchPoints>0)) return false;
@@ -91626,18 +91629,31 @@ export function mobileDevice() {
       || (n.platform==="MacIntel" && n.maxTouchPoints>1)
       || (typeof matchMedia==="function" && matchMedia("(pointer:coarse)").matches);
 }
-export function initialGraphics(text = "", migrate = false, shaderOn = true, mobile = mobileDevice()) {
-    if (!String(text).trim() && mobile) {
-        return update("",{preset:"custom",lodDistance:"128",farDetail:"full",
-            pickedShaderPack:shaderOn?"horizon:shallows_mobile":"",
-            resolutionScale:"35",dynamicResolution:"true",targetFps:"60",
+export function initialGraphics(text = "", migrate = false, shaderOn = false, mobile = mobileDevice()) {
+    const shader = shaderOn ? (mobile ? "horizon:shallows_mobile" : SHADER_ID) : "";
+    if (!String(text).trim()) {
+        return update("",{preset:"custom",lodDistance:"128",farDetail:"full",pickedShaderPack:shader,
+            resolutionScale:mobile?"35":"50",dynamicResolution:"true",targetFps:"60",
             fxaa:"false",taa:"false",msaa4x:"false",cardSmpDynamicResolution:"1"},true);
     }
-    return update(text,{preset:"custom",lodDistance:"128",farDetail:"full",pickedShaderPack:shaderOn?SHADER_ID:""},migrate || !text);
+    let out=update(text,{preset:"custom",lodDistance:"128",farDetail:"full",pickedShaderPack:shader});
+    // Legacy defaults selected one of these built-in shader packs automatically.
+    if(migrate && [SHADER_ID,"horizon:shallows_mobile"].includes(read(text,"pickedShaderPack"))) {
+        out=update(out,{pickedShaderPack:shader},true);
+    }
+    return out;
 }
 export function initialOptions(text = "", migrate = false, mobile = mobileDevice()) {
-    if (!String(text).trim()) return "startedCleanly:true\ngraphicsPreset:custom\n"+(mobile?"renderDistance:8\nsimulationDistance:5\nmaxFps:60\n":"");
-    return update(text,{graphicsPreset:"custom"},migrate);
+    if (!String(text).trim()) return "startedCleanly:true\ngraphicsPreset:custom\nrenderDistance:5\nsimulationDistance:5\nmaxFps:60\n";
+    const render=read(text,"renderDistance"),sim=read(text,"simulationDistance");
+    let out=update(text,{graphicsPreset:"custom",renderDistance:5,simulationDistance:5,maxFps:60});
+    // Update the two former stock configurations once, not arbitrary custom distances.
+    const oldStock=(render==="12"&&sim==="12")||(render==="8"&&sim==="5");
+    if(migrate&&oldStock){
+        out=update(out,{renderDistance:5,simulationDistance:5},true);
+        if(read(text,"maxFps")==="120") out=update(out,{maxFps:60},true);
+    }
+    return out;
 }
 </script>
 <script type="application/x-horizon-data" data-asset="worker">self.onmessage = async ({data}) => {
@@ -95934,7 +95950,7 @@ if(!crossOriginIsolated){
   status.textContent="Horizon Compact needs a secure, cross-origin isolated web page.\nPlace this HTML in your Horizon web folder and open it through your running server (HTTPS or localhost). Opening it directly as a local file cannot start WebGPU threads.";return;
 }
 if(!navigator.gpu){status.textContent="This browser does not support WebGPU.";return}
-const manifest={"decoder":{"chunks":[[3142,223063,208439]],"sha256":"79b29cb1790560f0a0f32b4a31d935e2782875e4a367fde23c81d986b327ec3f"},"shader":{"chunks":[[226277,39186,37449]],"sha256":"68311c6f19caf02e389492ee8823a318ab8fa3a38b1dbf13f05348f8fe1897df"},"boot":{"chunks":[[265533,813541,786432],[1079144,813366,786432],[1892580,816121,786432],[2708771,815576,786432],[3524417,816466,786432],[4340953,817341,786432],[5158364,814341,786432],[5972775,814234,786432],[6787079,814734,786432],[7601883,816334,786432],[8418287,817152,786432],[9235509,513146,495185]],"sha256":"aad4342441829d5834ecd1cfbc910079b3b7ffe3321f9e5d0c669d318e1461ea"},"extra":{"chunks":[[9748726,817417,786432],[10566214,624755,601102]],"sha256":"1fcf881634661f054beb53d41f6d2e0c0daa3227e92f98d6117baba5694de0bf"},"wasm":{"chunks":[[11191039,814358,786432],[12005467,813277,786432],[12818814,813393,786432],[13632277,813915,786432],[14446262,813261,786432],[15259593,813053,786432],[16072716,812865,786432],[16885651,813411,786432],[17699132,813595,786432],[18512797,814279,786432],[19327146,813693,786432],[20140909,813563,786432],[20954542,813795,786432],[21768407,814020,786432],[22582497,814322,786432],[23396889,815955,786432],[24212914,362214,348203]],"sha256":"3c73aaa18cc8d318d9b8bc6a64f7dbc10c41861fed732ab05b6c701cac51838a"},"main":{"chunks":[[24575198,19115,19113]],"sha256":"e3fddff581466cfdb75e5dc47fc6291212f855da00938b2ee69cf6c56e2a057d"},"audio":{"chunks":[[24594384,1654,1654]],"sha256":"c3446368603a054e6c651eac7f9cb6bc7d0caf14bbcd2f8c39322fcacc8312be"},"deployment":{"chunks":[[24596114,586,586]],"sha256":"3f49fe8007233906c99338cc2b72c9a7f4afec8418a28c1755eb38c9267dd50b"},"defaults":{"chunks":[[24596774,2043,2042]],"sha256":"adfab1bae774bea348cb0f8b796352c6e0b02ef4b23f6f111ad787a8ff470076"},"worker":{"chunks":[[24598889,267,267]],"sha256":"f0879339e82af8023d899c87643e0be8493b03679aa07e5adcd89aa97eb28082"},"glue":{"chunks":[[24599226,131954,131947]],"sha256":"b3b067d963f62e56b36d98c5de212d6727cf9b09c6ae1c9663e28d8d60d90dbe"},"inline3":{"chunks":[[24731253,1113,1113]],"sha256":"fa820f866dcd4f8d628d141e04ce20082af5db7ac3c767eeabc484a73be79045"},"inline2":{"chunks":[[24732439,12902,12891]],"sha256":"62fd5b72d39f667a695f9f6e844df0e435375a1e4e606d820be37b10746add6d"},"inline1":{"chunks":[[24745414,29534,29514]],"sha256":"e0c65b29b4f83f7a7bb9b327c00156a0f9e157144fc3182129c7a47c6c175b84"},"inline0":{"chunks":[[24775021,570,569]],"sha256":"8ccf4f5034f93f44e83f2c9e48e1583ea93297b2fe6faf25eeb25a16fa203d21"},"brotli":{"chunks":[[24775663,9356,9355]],"sha256":"19cf5d13fa62df4ebdf3fcefddeefa54b41fd7cca83be2b553dd5a1e9c81b2d0"},"decworker":{"chunks":[[24785094,319,319]],"sha256":"71576ec0227ddf3da927e113e95f9d3f514d4c8e1fbd618a373220d93e7ea780"},"shallows":{"chunks":[[24785487,122568,117988]],"sha256":"22bd05855fb4407bd4ebd2e28f394be6d2ef309bc63aa6e3d1b6e108fe3d745a"}};
+const manifest={"decoder":{"chunks":[[3142,223063,208439]],"sha256":"79b29cb1790560f0a0f32b4a31d935e2782875e4a367fde23c81d986b327ec3f"},"shader":{"chunks":[[226277,39186,37449]],"sha256":"68311c6f19caf02e389492ee8823a318ab8fa3a38b1dbf13f05348f8fe1897df"},"boot":{"chunks":[[265533,813541,786432],[1079144,813366,786432],[1892580,816121,786432],[2708771,815576,786432],[3524417,816466,786432],[4340953,817341,786432],[5158364,814341,786432],[5972775,814234,786432],[6787079,814734,786432],[7601883,816334,786432],[8418287,817152,786432],[9235509,513146,495185]],"sha256":"aad4342441829d5834ecd1cfbc910079b3b7ffe3321f9e5d0c669d318e1461ea"},"extra":{"chunks":[[9748726,817417,786432],[10566214,624755,601102]],"sha256":"1fcf881634661f054beb53d41f6d2e0c0daa3227e92f98d6117baba5694de0bf"},"wasm":{"chunks":[[11191039,814358,786432],[12005467,813277,786432],[12818814,813393,786432],[13632277,813915,786432],[14446262,813261,786432],[15259593,813053,786432],[16072716,812865,786432],[16885651,813411,786432],[17699132,813595,786432],[18512797,814279,786432],[19327146,813693,786432],[20140909,813563,786432],[20954542,813795,786432],[21768407,814020,786432],[22582497,814322,786432],[23396889,815955,786432],[24212914,362214,348203]],"sha256":"3c73aaa18cc8d318d9b8bc6a64f7dbc10c41861fed732ab05b6c701cac51838a"},"main":{"chunks":[[24575198,19115,19113]],"sha256":"e3fddff581466cfdb75e5dc47fc6291212f855da00938b2ee69cf6c56e2a057d"},"audio":{"chunks":[[24594384,1654,1654]],"sha256":"c3446368603a054e6c651eac7f9cb6bc7d0caf14bbcd2f8c39322fcacc8312be"},"deployment":{"chunks":[[24596114,586,586]],"sha256":"3f49fe8007233906c99338cc2b72c9a7f4afec8418a28c1755eb38c9267dd50b"},"defaults":{"chunks":[[24596774,2922,2921]],"sha256":"d022c51cb68b81d9421aac95e4bd5a2367bdf6e221f4935d65505b62e3c23e90"},"worker":{"chunks":[[24599768,267,267]],"sha256":"f0879339e82af8023d899c87643e0be8493b03679aa07e5adcd89aa97eb28082"},"glue":{"chunks":[[24600105,131954,131947]],"sha256":"b3b067d963f62e56b36d98c5de212d6727cf9b09c6ae1c9663e28d8d60d90dbe"},"inline3":{"chunks":[[24732132,1113,1113]],"sha256":"fa820f866dcd4f8d628d141e04ce20082af5db7ac3c767eeabc484a73be79045"},"inline2":{"chunks":[[24733318,12902,12891]],"sha256":"62fd5b72d39f667a695f9f6e844df0e435375a1e4e606d820be37b10746add6d"},"inline1":{"chunks":[[24746293,29534,29514]],"sha256":"e0c65b29b4f83f7a7bb9b327c00156a0f9e157144fc3182129c7a47c6c175b84"},"inline0":{"chunks":[[24775900,570,569]],"sha256":"8ccf4f5034f93f44e83f2c9e48e1583ea93297b2fe6faf25eeb25a16fa203d21"},"brotli":{"chunks":[[24776542,9356,9355]],"sha256":"19cf5d13fa62df4ebdf3fcefddeefa54b41fd7cca83be2b553dd5a1e9c81b2d0"},"decworker":{"chunks":[[24785973,319,319]],"sha256":"71576ec0227ddf3da927e113e95f9d3f514d4c8e1fbd618a373220d93e7ea780"},"shallows":{"chunks":[[24786366,122568,117988]],"sha256":"22bd05855fb4407bd4ebd2e28f394be6d2ef309bc63aa6e3d1b6e108fe3d745a"}};
 const reserved=[0, 13, 60, 126, 129, 141, 143, 144, 157];
 const urls={};
 const nodes=new Map();
