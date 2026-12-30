@@ -1,0 +1,157 @@
+name: Prepare Horizon performance defaults
+on:
+  push:
+    branches: [horizon-performance-prep]
+    paths: ['.github/workflows/horizon-performance.yml']
+permissions:
+  contents: write
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f87fba9efbfc17ce86c3f8161c9b5485b8d0bddd
+          sparse-checkout: horizon.html
+          sparse-checkout-cone-mode: false
+      - name: Test and reproduce exact defaults-only release
+        run: |
+          set -euxo pipefail
+          cd "$RUNNER_TEMP"
+          cat > defaults.mjs <<'EOF'
+          // One-time performance defaults; future user-selected values are preserved.
+          export const PACK = 'daybreak-0.4.1.hshader';
+          export const SHADER_ID = 'horizon:daybreak';
+          export const MIGRATION_FILE = '/horizon-performance-defaults-v2';
+          export const MIGRATION_VALUE = 'applied\n';
+          
+          function update(text, values, force = false) {
+              const lines = String(text || '').split(/\r?\n/);
+              while (lines.length && lines.at(-1) === '') lines.pop();
+              for (const [k,v] of Object.entries(values)) {
+                  const key = k + ':';
+                  const found = lines.findIndex(l => l.startsWith(key));
+                  if (found < 0) lines.push(key + v);
+                  else if (force) {
+                      lines[found] = key + v;
+                      for (let i=lines.length-1;i>found;i--) if(lines[i].startsWith(key)) lines.splice(i,1);
+                  }
+              }
+              return lines.join('\n') + '\n';
+          }
+          function read(text, key) {
+              return String(text || '').split(/\r?\n/).find(l=>l.startsWith(key+':'))?.slice(key.length+1);
+          }
+          export function mobileDevice() {
+              const n=globalThis.navigator;
+              if(!n || !(n.maxTouchPoints>0)) return false;
+              return /Android|iPhone|iPad|iPod/i.test(n.userAgent||"")
+                || (n.platform==="MacIntel" && n.maxTouchPoints>1)
+                || (typeof matchMedia==="function" && matchMedia("(pointer:coarse)").matches);
+          }
+          export function initialGraphics(text = "", migrate = false, shaderOn = false, mobile = mobileDevice()) {
+              const shader = shaderOn ? (mobile ? "horizon:shallows_mobile" : SHADER_ID) : "";
+              if (!String(text).trim()) {
+                  return update("",{preset:"custom",lodDistance:"128",farDetail:"full",pickedShaderPack:shader,
+                      resolutionScale:mobile?"35":"50",dynamicResolution:"true",targetFps:"60",
+                      fxaa:"false",taa:"false",msaa4x:"false",cardSmpDynamicResolution:"1"},true);
+              }
+              let out=update(text,{preset:"custom",lodDistance:"128",farDetail:"full",pickedShaderPack:shader});
+              // Legacy defaults selected one of these built-in shader packs automatically.
+              if(migrate && [SHADER_ID,"horizon:shallows_mobile"].includes(read(text,"pickedShaderPack"))) {
+                  out=update(out,{pickedShaderPack:shader},true);
+              }
+              return out;
+          }
+          export function initialOptions(text = "", migrate = false, mobile = mobileDevice()) {
+              if (!String(text).trim()) return "startedCleanly:true\ngraphicsPreset:custom\nrenderDistance:5\nsimulationDistance:5\nmaxFps:60\n";
+              const render=read(text,"renderDistance"),sim=read(text,"simulationDistance");
+              let out=update(text,{graphicsPreset:"custom",renderDistance:5,simulationDistance:5,maxFps:60});
+              // Update the two former stock configurations once, not arbitrary custom distances.
+              const oldStock=(render==="12"&&sim==="12")||(render==="8"&&sim==="5");
+              if(migrate&&oldStock){
+                  out=update(out,{renderDistance:5,simulationDistance:5},true);
+                  if(read(text,"maxFps")==="120") out=update(out,{maxFps:60},true);
+              }
+              return out;
+          }
+          EOF
+          cat > test.mjs <<'EOF'
+          import assert from 'node:assert/strict';
+          import {initialOptions,initialGraphics,MIGRATION_FILE} from './defaults.mjs';
+          const get=(s,k)=>s.split('\n').find(x=>x.startsWith(k+':'))?.slice(k.length+1);
+          for (const mobile of [false,true]) {
+           const o=initialOptions('',true,mobile),g=initialGraphics('',true,false,mobile);
+           for(const key of ['renderDistance','simulationDistance']) assert.equal(get(o,key),'5');
+           assert.equal(get(o,'maxFps'),'60');
+           assert.equal(get(g,'pickedShaderPack'),'');
+           assert.equal(get(g,'lodDistance'),'128');
+           assert.equal(get(g,'farDetail'),'full');
+           assert.equal(get(g,'dynamicResolution'),'true');
+          }
+          for(const prior of ['renderDistance:12\nsimulationDistance:12\nmaxFps:120\n','renderDistance:8\nsimulationDistance:5\nmaxFps:60\n']){
+           const out=initialOptions(prior,true);assert.equal(get(out,'renderDistance'),'5');assert.equal(get(out,'simulationDistance'),'5');assert.equal(get(out,'maxFps'),'60');
+          }
+          for(const shader of ['horizon:daybreak','horizon:shallows_mobile'])assert.equal(get(initialGraphics('pickedShaderPack:'+shader+'\n',true),'pickedShaderPack'),'');
+          const custom='renderDistance:16\nsimulationDistance:8\nmaxFps:165\nlang:tr_tr\n';
+          assert.equal(get(initialOptions(custom,true),'renderDistance'),'16');assert.equal(get(initialOptions(custom,true),'simulationDistance'),'8');assert.equal(get(initialOptions(custom,true),'maxFps'),'165');assert.equal(get(initialOptions(custom,true),'lang'),'tr_tr');
+          assert.equal(get(initialOptions('renderDistance:12\nsimulationDistance:12\nmaxFps:120\n',false),'renderDistance'),'12');
+          assert.equal(get(initialGraphics('pickedShaderPack:horizon:daybreak\n',false),'pickedShaderPack'),'horizon:daybreak');
+          assert.equal(get(initialGraphics('pickedShaderPack:custom\n',true),'pickedShaderPack'),'custom');
+          assert.notEqual(MIGRATION_FILE,'/horizon-daybreak-defaults-v1');
+          console.log('PASS: desktop/mobile defaults; legacy stock migration; existing custom settings and later selections preserved.');
+          EOF
+          cat > repack.py <<'EOF'
+          import re, json, hashlib, sys
+          from pathlib import Path
+          src, defaults, out=map(Path,sys.argv[1:4])
+          b=src.read_bytes()
+          assert hashlib.sha256(b).hexdigest()=='3e8ee71302adf260b36e32b14fcfa785cc3c8a88f02452b3277e4917ddee38c9'
+          script_tag=b'<script type="application/x-horizon-data" data-asset="'
+          head=b.split(script_tag,1)[0]
+          tail=b[b.rindex(b'<script type="module">\n'):]
+          manifest=json.loads(re.search(rb'const manifest=(\{[^\n]+\});',tail)[1])
+          reserved=[0,13,60,126,129,141,143,144,157]
+          esc={x:b'~'+bytes([65+i]) for i,x in enumerate(reserved)}
+          unesc={v:bytes([k]) for k,v in esc.items()}
+          pattern=re.compile(b'['+re.escape(bytes(reserved))+b']')
+          parts={}
+          for k,v in manifest.items():
+           data=b''.join(re.sub(rb'~[A-I]',lambda m:unesc[m[0]],b[i:i+n]) for i,n,_ in v['chunks'])
+           assert hashlib.sha256(data).hexdigest()==v['sha256'],k
+           parts[k]=data
+          parts['defaults']=defaults.read_bytes()
+          new_manifest={}
+          with out.open('wb') as f:
+           f.write(head)
+           for key,data in parts.items():
+            chunks=[]
+            for i in range(0,len(data),768*1024):
+             raw=data[i:i+768*1024];encoded=pattern.sub(lambda m:esc[m[0][0]],raw)
+             f.write(script_tag+key.encode()+b'">')
+             chunks.append([f.tell(),len(encoded),len(raw)])
+             f.write(encoded);f.write(b'</script>\n')
+            new_manifest[key]={'chunks':chunks,'sha256':hashlib.sha256(data).hexdigest()}
+           tail=re.sub(rb'const manifest=\{[^\n]+\};',b'const manifest='+json.dumps(new_manifest,separators=(',',':')).encode()+b';',tail,count=1)
+           f.write(tail)
+          assert out.stat().st_size<25000000
+          assert [k for k in manifest if manifest[k]['sha256']!=new_manifest[k]['sha256']]==['defaults']
+          print(out.stat().st_size, hashlib.sha256(out.read_bytes()).hexdigest())
+          EOF
+          node test.mjs
+          python3 repack.py "$GITHUB_WORKSPACE/horizon.html" defaults.mjs horizon.html
+          echo "43b9eb9113715f8e82259fc74174d7a1805de95199c0ffc83b7d4bede3ba7954  horizon.html" | sha256sum -c -
+          test "$(stat -c '%s' horizon.html)" = 24918019
+      - name: Commit only the verified HTML to candidate branch
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "f87fba9efbfc17ce86c3f8161c9b5485b8d0bddd"
+          cp "$RUNNER_TEMP/horizon.html" horizon.html
+          git add -- horizon.html
+          test "$(git diff --cached --name-only)" = "horizon.html"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Set low-cost Horizon defaults and disable shaders by default"
+          git push origin HEAD:refs/heads/horizon-performance-candidate
+          git rev-parse HEAD
